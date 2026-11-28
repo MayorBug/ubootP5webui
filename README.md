@@ -2,6 +2,10 @@
 
 Custom U-Boot and web recovery for the Cudy P5 with 256 MiB RAM and 128 MiB NAND.
 
+## Screenshots
+
+![Eight screens from the Cudy P5 recovery WebUI on the release build](docs/screenshots/p5-recovery.gif)
+
 ## Start here
 
 - [Install or RAM-test U-Boot](INSTALL.md), including backups, image selection, and checksum commands.
