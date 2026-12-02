@@ -17,6 +17,7 @@
 #ifdef CONFIG_IPQ5018_CUDY_P5
 #include <p5_recovery.h>
 #include <p5_storage.h>
+#include <net.h>
 #endif
 #include <image.h>
 #include <nand.h>
@@ -980,10 +981,11 @@ static int do_bootipq(cmd_tbl_t *cmdtp, int flag, int argc, char *const argv[])
 #ifndef CONFIG_DISABLE_SIGNED_BOOT
 	char buf = 0;
 #endif
-	#ifdef CONFIG_IPQ5018_CUDY_P5
+#ifdef CONFIG_IPQ5018_CUDY_P5
 	if (p5_storage_boot_blocked() || p5_install_boot_blocked()) {
 		puts("P5: installed boot refused after storage changes or an incomplete write. Remain in recovery.\n");
-		return CMD_RET_FAILURE;
+		ret = CMD_RET_FAILURE;
+		goto boot_result;
 	}
 	#endif
 	/*
@@ -992,7 +994,12 @@ static int do_bootipq(cmd_tbl_t *cmdtp, int flag, int argc, char *const argv[])
 	 */
 	if (run_command("setenv fdt_high " MK_STR(CONFIG_IPQ_FDT_HIGH) "\n", 0)
 	    != CMD_RET_SUCCESS) {
+#ifdef CONFIG_IPQ5018_CUDY_P5
+		ret = CMD_RET_FAILURE;
+		goto boot_result;
+#else
 		return CMD_RET_FAILURE;
+#endif
 	}
 
 #if defined(CONFIG_IPQ9574_EDMA) || defined(CONFIG_IPQ5332_EDMA)
@@ -1014,6 +1021,11 @@ static int do_bootipq(cmd_tbl_t *cmdtp, int flag, int argc, char *const argv[])
 		ret = do_boot_unsignedimg(cmdtp, flag, argc, argv);
 	}
 
+#ifdef CONFIG_IPQ5018_CUDY_P5
+boot_result:
+	if (ret != CMD_RET_SUCCESS && !webfailsafe_is_running)
+		p5_network_start();
+#else
 	if (ret == CMD_RET_FAILURE) {
 #if !defined(CONFIG_IPQ5332) && !defined(CONFIG_IPQ9574)
 #ifdef CONFIG_IPQ_ETH_INIT_DEFER
@@ -1025,6 +1037,7 @@ static int do_bootipq(cmd_tbl_t *cmdtp, int flag, int argc, char *const argv[])
 		run_command("httpd", 0);
 #endif
 	}
+#endif
 	return ret;
 }
 
