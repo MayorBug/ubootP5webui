@@ -89,4 +89,10 @@ in `SHA256SUMS`. The report measures linked sections and reserved memory windows
 It excludes live heap and stack use.
 
 The manual P5 CI workflow builds both variants and tests source and embedded web assets.
-It uploads images and memory reports without publishing a release.
+It uploads a build artifact and publishes a GitHub release for runs from `main`.
+
+For an Ethernet startup comparison, capture a cold boot with UART timestamps.
+Compare time to the autoboot prompt and time to the Linux handoff. A temporary
+build with `CONFIG_BOOTSTAGE` and `CONFIG_BOOTSTAGE_REPORT` can show the U-Boot
+stages. Check button recovery, failed-boot recovery, DHCP and TFTP on the same
+hardware before adopting deferred Ethernet initialization.
