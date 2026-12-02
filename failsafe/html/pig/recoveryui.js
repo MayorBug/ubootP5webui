@@ -134,8 +134,12 @@
    started=true;await storage('factory,'+receiptArgs(receipt)+',FLASH-P5-FACTORY');
    report('factory-result',[t('Write and readback verification complete. Restart manually when ready.')]);ready=false;
   }catch(e){
-   report('factory-result',[e.message,t(started?'Stopped. No automatic retry or restart. Check UART before continuing.':'No flash changes made.')]);
-   if(started)ready=false;
+   if(started && e.completed) {
+    report('factory-result',[e.message,t('Choose a matching factory image and try again.')]);
+   } else {
+    report('factory-result',[e.message,t(started?'Stopped. No automatic retry or restart. Check UART before continuing.':'No flash changes made.')]);
+    if(started)ready=false;
+   }
   }finally{disabled(!ready);setUiBusy(false);el('factory-file').disabled=!ready;}
  };
 
@@ -145,9 +149,21 @@
   var queued=await response.json();if(!queued.queued || !Number.isSafeInteger(queued.sequence))throw Error(t('Storage request refused.'));
   for(var i=0;i<2400;i++){
    await new Promise(function(resolve){setTimeout(resolve,250);});
-   var status=await fetch('/p5_storage_status',{cache:'no-store'});if(!status.ok)break;
-   var result=await status.json();if(result.sequence!==queued.sequence)break;
-   if(!result.busy){if(result.result!==0 && result.result!==1)throw Error(t('Storage operation failed. Check UART before another action.'));return result.result;}
+   var result;
+   try {
+    var status=await fetch('/p5_storage_status',{cache:'no-store'});
+    if(!status.ok)continue;
+    result=await status.json();
+   }catch(e){continue;}
+   if(result.sequence!==queued.sequence)break;
+   if(!result.busy){
+    if(result.result!==0 && result.result!==1){
+     var failure=Error(t('Storage operation failed. Check UART before another action.'));
+     failure.completed=true;
+     throw failure;
+    }
+    return result.result;
+   }
   }
   throw Error(t('Storage result is uncertain. Check UART before another action.'));
  }

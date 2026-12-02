@@ -44,9 +44,11 @@ typedef int cmd_tbl_t;
 #define DECLARE_GLOBAL_DATA_PTR
 #define CONFIG_P5_EXPERIMENTAL_STORAGE_WRITES 1
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
-int p5_factory_boot_blocked(void){return 0;}
+static int factory_dirty;
+int p5_factory_boot_blocked(void){return factory_dirty;}
 static int factory_calls;
-int p5_factory_run(ulong a,ulong b){(void)a;(void)b;factory_calls++;return 0;}
+int p5_factory_run(ulong a,ulong b){(void)a;(void)b;factory_calls++;factory_dirty=0;return 0;}
+void failed_factory(void){factory_dirty=1;}
 int p5_install_boot_blocked(void){return 0;}
 int p5_install_run(ulong a,ulong b){(void)a;(void)b;return -1;}
 #define WATCHDOG_RESET() do{}while(0)
@@ -124,6 +126,10 @@ with tempfile.TemporaryDirectory(prefix='p5-storage-test-') as directory:
     assert lib.p5_storage_execute(f'factory,7,{factory_crc:08x},WRONG'.encode(),7,factory_crc)!=0
     assert lib.p5_storage_execute(f'factory,7,{factory_crc:08x},FLASH-P5-FACTORY'.encode(),6,factory_crc)!=0
     assert lib.p5_storage_execute(f'factory,7,{factory_crc:08x},FLASH-P5-FACTORY'.encode(),7,factory_crc)==0
+    lib.failed_factory()
+    assert lib.p5_storage_boot_blocked()
+    assert lib.p5_storage_execute(f'factory,7,{factory_crc:08x},FLASH-P5-FACTORY'.encode(),7,factory_crc)==0
+    assert not lib.p5_storage_boot_blocked()
     old_hash=hashlib.sha256(MIBIB).hexdigest().encode()
     # A secondary rootfs selection must be normalized before its MIBIB entry disappears.
     setup(boot0=bootconfig(1),boot1=bootconfig(1))

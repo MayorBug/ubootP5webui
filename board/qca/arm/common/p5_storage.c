@@ -36,7 +36,11 @@ static struct {
 extern int is_sec_boot_enabled(void);
 extern int get_eth_mac_address(uchar *enetaddr, uint no_of_macs);
 
-int p5_storage_busy(void) { return state.active || state.dirty || state.fatal || state.layout_changed || p5_factory_boot_blocked(); }
+static int restore_or_layout_busy(void)
+{
+ return state.active || state.dirty || state.fatal || state.layout_changed;
+}
+int p5_storage_busy(void) { return restore_or_layout_busy() || p5_factory_boot_blocked(); }
 int p5_storage_boot_blocked(void) { return p5_storage_busy(); }
 static int geometry(void)
 {
@@ -168,7 +172,7 @@ static int convert_layout(int layout, const char *old_hash)
  u8 expected[32], actual[32];
  u8 *source;
  u32 age;
- if (state.active || (state.dirty && !state.layout_changed) || p5_install_boot_blocked() || parse_hash(old_hash, expected)) return -EBUSY;
+ if (p5_factory_boot_blocked() || state.active || (state.dirty && !state.layout_changed) || p5_install_boot_blocked() || parse_hash(old_hash, expected)) return -EBUSY;
  selected = mibib_read(); if (selected < 0) return selected;
  sha256_csum_wd((void *)READBACK, P5_MIBIB_SIZE, actual, 4096);
  if (memcmp(expected, actual, 32)) return -EINVAL;
@@ -205,7 +209,7 @@ static int restore_begin(ulong size, u32 crc, const char *token)
  const struct p5_part *parts;
  int selected, found = 0, i, count;
  u8 mac[12], digest[32];
- if (state.active || state.layout_changed || p5_install_boot_blocked() || size < sizeof(*h) || size > sizeof(*h) + MAX_CHUNKS * 32U ||
+ if (p5_factory_boot_blocked() || state.active || state.layout_changed || p5_install_boot_blocked() || size < sizeof(*h) || size > sizeof(*h) + MAX_CHUNKS * 32U ||
      crc32(0, (void *)UPLOAD, size) != crc || memcmp(h->magic, "P5RST01", 8) ||
      h->version != 1 || h->descriptor_size != size || !memchr(h->name, 0, sizeof(h->name)) ||
      !h->chunks || h->chunks > MAX_CHUNKS || size != sizeof(*h) + h->chunks * 32U ||
@@ -323,7 +327,7 @@ static int apply_request(const struct p5_request *r)
  case P5_OP_ABORT:
   state.active = 0; if (state.dirty) state.fatal = 1; return 0;
  case P5_OP_FACTORY:
-  if (strcmp(r->token, "FLASH-P5-FACTORY") || p5_storage_busy() || p5_install_boot_blocked()) return -EINVAL;
+  if (strcmp(r->token, "FLASH-P5-FACTORY") || restore_or_layout_busy() || p5_install_boot_blocked()) return -EINVAL;
   return p5_factory_run(UPLOAD, r->bytes);
  case P5_OP_INSTALL:
   if (strcmp(r->token, "INSTALL-P5-APPSBL")) return -EINVAL;

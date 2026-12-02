@@ -1,5 +1,6 @@
 /* UI messages only. Device replies and terminal output stay unchanged. */
 var UI_ZH = {
+"Choose a matching factory image and try again.":"请选择匹配的 factory 镜像并重试。",
 "Boot / Flash OpenWrt":"启动 / 刷写 OpenWrt",
 "Install a P5 factory UBI image for the current flash layout. This replaces firmware and settings.":"安装与当前闪存布局匹配的 P5 factory UBI 镜像。这将替换固件和设置。",
 "Maximum upload: 32 MiB. Requires a P5 FIT and UBI volumes kernel, rootfs, and empty autoresizing rootfs_data.":"最大上传大小为 32 MiB。镜像必须包含 P5 FIT，以及 kernel、rootfs 和空的自动扩容 rootfs_data UBI 卷。",
