@@ -2,6 +2,7 @@
 """Run production factory-UBI validation and writes against a mock NAND."""
 from pathlib import Path
 import ctypes as C
+import errno
 import hashlib
 import os
 import struct
@@ -156,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix='p5-factory-test-') as directory:
     lib = C.CDLL(str(d/'test.so'))
     lib.setup.argtypes = [C.c_void_p]
     lib.upload.argtypes = [C.c_void_p, C.c_uint]
-    lib.p5_factory_check.argtypes = lib.p5_factory_run.argtypes = [C.c_ulong, C.c_ulong]
+    lib.p5_initramfs_layout.argtypes = lib.p5_factory_check.argtypes = lib.p5_factory_run.argtypes = [C.c_ulong, C.c_ulong]
     lib.read_flash.argtypes = [C.c_uint, C.c_uint, C.c_void_p]
     dual = mibib_fixture()
     single = model.conversion(dual, True)
@@ -220,6 +221,26 @@ with tempfile.TemporaryDirectory(prefix='p5-factory-test-') as directory:
         assert lib.p5_factory_run(0x4b000000,len(one)) != 0
         assert lib.p5_factory_boot_blocked()
         checks += 1
+    setup();load(one);lib.faults(0,0,0,1,0)
+    assert lib.p5_factory_run(0x4b000000,len(one)) != 0
+    assert lib.p5_factory_boot_blocked()
+    lib.faults(0,0,0,0,0)
+    assert lib.p5_factory_run(0x4b000000,len(one)) == 0
+    assert not lib.p5_factory_boot_blocked() and read(0x7c0000,len(one)) == one
+    checks += 1
+    for data, expected in [(fit(d), 1), (fit(d, single=False), 0),
+                           (fit(d, board='other,router'), -errno.ENODEV),
+                           (fit(d, single_size=0x7820000), -errno.ENOENT),
+                           (b'legacy initramfs', -errno.EINVAL)]:
+        load(data)
+        assert lib.p5_initramfs_layout(0x4b000000,len(data)) == expected
+        checks += 1
+    real_initramfs = os.environ.get('P5_INITRAMFS_IMAGE')
+    if real_initramfs:
+        data = Path(real_initramfs).read_bytes()
+        load(data)
+        assert lib.p5_initramfs_layout(0x4b000000,len(data)) == 1
+        print('PASS: real OpenWrt full-layout P5 initramfs identification')
     # Optionally validate the current real OpenWrt factory image without writes.
     real = os.environ.get('P5_FACTORY_IMAGE')
     if real:

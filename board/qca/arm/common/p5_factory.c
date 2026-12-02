@@ -128,38 +128,90 @@ static int fit_component(const void *fit, int config, const char *property, cons
  if (child != -FDT_ERR_NOTFOUND || !hashed) return -EINVAL;
  return node;
 }
-static int fit_check(u32 capacity, u32 partition_size, int layout)
+/* Identify the geometry from the selected DTB. The caller still owns boot policy. */
+static int dtb_layout(const void *dtb, u32 bytes)
 {
- const void *fit = (void *)SCRATCH, *kernel, *dtb;
- u32 kernel_size, dtb_size;
- int conf, node, depth = 0, primary = 0, secondary = 0;
- if (!tree_ok(fit, capacity) || (conf = fdt_path_offset(fit, "/configurations/config@mp03.3")) < 0) return -EINVAL;
- node = fit_component(fit, conf, "kernel", &kernel, &kernel_size);
- if (node < 0 || !string_property(fit, node, "type", "kernel") ||
-     !string_property(fit, node, "arch", "arm64") || !string_property(fit, node, "os", "linux")) return -EINVAL;
- node = fit_component(fit, conf, "fdt", &dtb, &dtb_size);
- if (node < 0 || !string_property(fit, node, "type", "flat_dt") ||
-     !string_property(fit, node, "compression", "none") || dtb_size > PEB) return -EINVAL;
- /* FIT byte arrays need only four-byte alignment; libfdt may require eight. */
- memmove((void *)(SCRATCH + P5_UPLOAD_LIMIT - PEB), dtb, dtb_size);
- dtb = (void *)(SCRATCH + P5_UPLOAD_LIMIT - PEB);
- if (!tree_ok(dtb, dtb_size) || fdt_node_check_compatible(dtb, 0, "cudy,p5")) return -EINVAL;
- node = -1;
- while ((node = fdt_next_node(dtb, node, &depth)) >= 0) {
+ int node = -1, depth = 0, primary = 0, secondary = 0;
+ int layout = -ENOENT;
+ const void *aligned = (void *)(SCRATCH + P5_UPLOAD_LIMIT - PEB);
+
+ if (bytes > PEB)
+  return -EINVAL;
+ memmove((void *)aligned, dtb, bytes);
+ if (!tree_ok(aligned, bytes))
+  return -EINVAL;
+ if (fdt_node_check_compatible(aligned, 0, "cudy,p5"))
+  return -ENODEV;
+
+ while ((node = fdt_next_node(aligned, node, &depth)) >= 0) {
   int length;
-  const u8 *reg = fdt_getprop(dtb, node, "reg", &length);
-  if (string_property(dtb, node, "label", "rootfs")) {
-   if (!reg || length != 8 || be32(reg) != P5_ROOTFS_START ||
-       be32(reg + 4) != partition_size) return -EINVAL;
+  const u8 *reg = fdt_getprop(aligned, node, "reg", &length);
+  if (string_property(aligned, node, "label", "rootfs")) {
+   if (!reg || length != 8 || be32(reg) != P5_ROOTFS_START)
+    return -ENOENT;
+   if (be32(reg + 4) == P5_ROOTFS_FULL)
+    layout = P5_LAYOUT_FULL;
+   else if (be32(reg + 4) == P5_ROOTFS_SLOT)
+    layout = P5_LAYOUT_DUAL;
+   else
+    return -ENOENT;
    primary++;
   }
-  if (string_property(dtb, node, "label", "rootfs_1")) {
+  if (string_property(aligned, node, "label", "rootfs_1")) {
    if (!reg || length != 8 || be32(reg) != P5_ROOTFS_START + P5_ROOTFS_SLOT ||
-       be32(reg + 4) != P5_ROOTFS_SLOT) return -EINVAL;
+       be32(reg + 4) != P5_ROOTFS_SLOT)
+    return -ENOENT;
    secondary++;
   }
  }
- return node == -FDT_ERR_NOTFOUND && primary == 1 && secondary == (layout == P5_LAYOUT_DUAL) ? 0 : -EINVAL;
+ if (node != -FDT_ERR_NOTFOUND || primary != 1 || secondary != (layout == P5_LAYOUT_DUAL))
+  return -ENOENT;
+ return layout;
+}
+
+static int fit_dtb_layout(const void *fit, int conf)
+{
+ const void *dtb;
+ u32 bytes;
+ int node = fit_component(fit, conf, "fdt", &dtb, &bytes);
+
+ if (node < 0 || !string_property(fit, node, "type", "flat_dt") ||
+     !string_property(fit, node, "compression", "none"))
+  return -EINVAL;
+ return dtb_layout(dtb, bytes);
+}
+
+int p5_initramfs_layout(ulong address, ulong bytes)
+{
+ const void *fit = (const void *)address;
+ const char *name;
+ int conf, length;
+
+ if (address != P5_UPLOAD_BASE || bytes > P5_UPLOAD_LIMIT || !tree_ok(fit, bytes))
+  return -EINVAL;
+ conf = fdt_path_offset(fit, "/configurations");
+ if (conf < 0)
+  return -EINVAL;
+ name = fdt_getprop(fit, conf, "default", &length);
+ if (!name || length < 2 || !memchr(name, 0, length) || strlen(name) + 1 != (unsigned)length)
+  return -EINVAL;
+ conf = fdt_subnode_offset(fit, conf, name);
+ return conf < 0 ? -EINVAL : fit_dtb_layout(fit, conf);
+}
+
+static int fit_check(u32 capacity, int layout)
+{
+ const void *fit = (void *)SCRATCH, *kernel;
+ u32 kernel_size;
+ int conf, node;
+
+ if (!tree_ok(fit, capacity) || (conf = fdt_path_offset(fit, "/configurations/config@mp03.3")) < 0)
+  return -EINVAL;
+ node = fit_component(fit, conf, "kernel", &kernel, &kernel_size);
+ if (node < 0 || !string_property(fit, node, "type", "kernel") ||
+     !string_property(fit, node, "arch", "arm64") || !string_property(fit, node, "os", "linux"))
+  return -EINVAL;
+ return fit_dtb_layout(fit, conf) == layout ? 0 : -EINVAL;
 }
 static int image_check(const u8 *image, u32 size, u32 partition_size, int layout)
 {
@@ -201,7 +253,7 @@ static int image_check(const u8 *image, u32 size, u32 partition_size, int layout
   count[id]++; WATCHDOG_RESET();
  }
  if (count[0] != reserved[0] || count[1] != reserved[1] || count[2]) return -EINVAL;
- return fit_check(count[0] * LEB, partition_size, layout);
+ return fit_check(count[0] * LEB, layout);
 }
 static int factory_preflight(ulong address, ulong size, u32 *start, u32 *length)
 {

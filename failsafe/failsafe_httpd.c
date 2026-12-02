@@ -2,6 +2,9 @@
 #ifdef CONFIG_IPQ5018_CUDY_P5
 #include <p5_recovery.h>
 #include <p5_modem.h>
+#include <p5_factory.h>
+#include <p5_storage.h>
+#include <watchdog.h>
 #endif
 #include <net.h>
 #include "../net/httpd.h"
@@ -195,6 +198,8 @@ static void httpd_state_reset(struct failsafe_httpd_state *hs) {
 	hs->upload = 0;
 	hs->upload_total = 0;
 #ifdef CONFIG_IPQ5018_CUDY_P5
+	free(hs->p5_response);
+	hs->p5_response = NULL;
 	free(hs->p5_request);
 	hs->p5_request = NULL;
 	hs->p5_request_len = 0;
@@ -522,6 +527,69 @@ static void httpd_handle_ram_status(struct failsafe_httpd_state *hs)
 #endif
 
 #ifdef CONFIG_IPQ5018_CUDY_P5
+static void httpd_handle_p5_nand_health(struct failsafe_httpd_state *hs)
+{
+ static const char unavailable[] = "HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\n\r\n";
+ static const char header[] = "HTTP/1.0 200 OK\r\nCache-Control: no-store\r\n"
+  "Content-Type: application/json\r\nConnection: close\r\n\r\n";
+ nand_info_t *nand = &nand_info[0];
+ unsigned int at, count = 0;
+ int bad, max, mean, len;
+ char *response;
+
+ if (p5_action_pending || p5_boot_pending || hs_global ||
+     nand->size != P5_FLASH_BYTES || nand->erasesize != P5_NAND_BLOCK ||
+     nand->writesize != P5_PAGE_BYTES)
+  goto refused;
+ /* At most one ten-digit byte offset and comma per eraseblock. */
+ response = malloc(320 + 11 * (P5_FLASH_BYTES / P5_NAND_BLOCK));
+ if (!response)
+  goto refused;
+ len = sprintf(response, "%s{\"bytes\":%lu,\"page_bytes\":%u,\"erase_bytes\":%u,\"bad_blocks\":[",
+  header, P5_FLASH_BYTES, P5_PAGE_BYTES, P5_NAND_BLOCK);
+ for (at = 0; at < P5_FLASH_BYTES; at += P5_NAND_BLOCK) {
+  bad = nand_block_isbad(nand, at);
+  if (bad < 0) {
+   free(response);
+   goto refused;
+  }
+  if (bad)
+   len += sprintf(response + len, "%s%u", count++ ? "," : "", at);
+  WATCHDOG_RESET();
+ }
+ len += sprintf(response + len, "],\"bad_count\":%u", count);
+ if (p5_ubi_erase_counts(&max, &mean))
+  len += sprintf(response + len, ",\"ubi_erase_counts\":{\"max\":%d,\"mean\":%d}", max, mean);
+ len += sprintf(response + len, "}");
+ hs->p5_response = response;
+ httpd_send_static(hs, response, len);
+ return;
+
+refused:
+ httpd_send_static(hs, unavailable, sizeof(unavailable) - 1);
+}
+
+static void httpd_handle_p5_initramfs_info(struct failsafe_httpd_state *hs)
+{
+ static char response[320];
+ static const char busy[] = "HTTP/1.0 409 Conflict\r\nConnection: close\r\n\r\n";
+ int layout, length;
+ const char *board, *name;
+
+ if (!p5_ram_size || hs_global || p5_boot_pending || p5_action_pending) {
+  httpd_send_static(hs, busy, sizeof(busy) - 1);
+  return;
+ }
+ layout = p5_initramfs_layout(P5_UPLOAD_BASE, p5_ram_size);
+ board = layout == -ENODEV ? "other" : layout == -EINVAL ? "unknown" : "cudy,p5";
+ name = layout == P5_LAYOUT_FULL ? "full-rootfs" : layout == P5_LAYOUT_DUAL ? "original-dual" : "unknown";
+ length = snprintf(response, sizeof(response),
+  "HTTP/1.0 200 OK\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+  "{\"bytes\":%lu,\"crc32\":\"%08x\",\"board\":\"%s\",\"layout\":\"%s\"}",
+  (ulong)p5_ram_size, p5_ram_crc, board, name);
+ httpd_send_static(hs, response, length);
+}
+
 static void httpd_handle_p5_storage_status(struct failsafe_httpd_state *hs)
 {
  static char response[384]; char body[128]; int length, size;
@@ -870,8 +938,16 @@ static void about_gpio_cb(int gpio, const char *name, const char *dir, int value
 static void httpd_handle_about(struct failsafe_httpd_state *hs) {
 	int pos = 0, hdr_len;
 	char hdr[128];
+#ifdef CONFIG_IPQ5018_CUDY_P5
+	const char *delay = getenv("bootdelay");
+	int bootdelay = delay ? (int)simple_strtol(delay, NULL, 10) : CONFIG_BOOTDELAY;
+#if defined(CONFIG_OF_CONTROL) && !defined(CONFIG_REDUCE_FOOTPRINT)
+	bootdelay = fdtdec_get_config_int(gd->fdt_blob, "bootdelay", bootdelay);
+#endif
+#endif
 	pos += sprintf(about_json_buf + pos, "{\"version\":\"%s\",", version_string);
 #ifdef CONFIG_IPQ5018_CUDY_P5
+	pos += sprintf(about_json_buf + pos, "\"bootdelay\":%d,", bootdelay);
 	pos += sprintf(about_json_buf + pos, "\"p5_recovery\":true,\"p5_modem_boot\":%s,\"p5_modem_reset_boot\":%s,", p5_modem_boot_enabled() ? "true" : "false", p5_modem_reset_boot_enabled() ? "true" : "false");
 #ifdef CONFIG_P5_EXPERIMENTAL_STORAGE_WRITES
 	pos += sprintf(about_json_buf + pos, "\"storage_writes\":true,");
@@ -1879,6 +1955,12 @@ static err_t httpd_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t er
 				break;
 			}
 #ifdef CONFIG_IPQ5018_CUDY_P5
+			if (strncmp(&data[4], "/p5_nand_health", 15) == 0 && is_http_whitespace(data[19])) {
+				httpd_handle_p5_nand_health(hs); break;
+			}
+			if (strncmp(&data[4], "/p5_initramfs_info", 18) == 0 && is_http_whitespace(data[22])) {
+				httpd_handle_p5_initramfs_info(hs); break;
+			}
 			if (strncmp(&data[4], "/p5_storage_status", 18) == 0 && is_http_whitespace(data[22])) {
 				httpd_handle_p5_storage_status(hs); break;
 			}

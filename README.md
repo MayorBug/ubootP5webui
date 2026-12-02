@@ -6,11 +6,22 @@ Custom U-Boot and web recovery for the Cudy P5 with 256 MiB RAM and 128 MiB NAND
 
 ![Eight screens from the Cudy P5 recovery WebUI on the release build](docs/screenshots/p5-recovery.gif)
 
-## Start here
+## Capabilities
 
-- [Install or RAM-test U-Boot](INSTALL.md), including backups, image selection, and checksum commands.
-- [Download U-Boot releases](https://github.com/MayorBug/ubootP5webui/releases).
-- [Build locally and run host tests](tools/p5/README.md) with the pinned toolchain and dependencies.
+| Capability | Status |
+|---|---|
+| RAM-bootable U-Boot | Implemented |
+| Browser-based recovery and terminal | Implemented |
+| Dual and single-rootfs layouts | Implemented |
+| Guided partition conversion | Implemented |
+| Factory UBI installation and retry | Implemented |
+| Initramfs identification and boot | Implemented |
+| One-click essential backup ZIP | Implemented |
+| Partition restoration | Implemented |
+| NAND health diagnostics | Implemented |
+| Exportable recovery report | Implemented |
+| Configurable modem startup | Implemented |
+| Automatic recovery on returned boot failure | Implemented |
 
 ## Project status
 
@@ -21,6 +32,12 @@ Custom U-Boot and web recovery for the Cudy P5 with 256 MiB RAM and 128 MiB NAND
 | Hardware-tested | Full NAND factory UBI flashing with readback, OpenWrt boot, and configuration restore. |
 | Simulated only | BOOTCONFIG normalization, conversion back to stock, guided restore, and factory UBI on both stock slots. |
 | Unsupported | Raw OOB replay, one-step full NAND restore, and guided writes to NAND targets with bad blocks. |
+
+## Start here
+
+- [Install or RAM-test U-Boot](INSTALL.md), including backups, image selection, and checksum commands.
+- [Download U-Boot releases](https://github.com/MayorBug/ubootP5webui/releases).
+- [Build locally and run host tests](tools/p5/README.md) with the pinned toolchain and dependencies.
 
 ## Choose an image
 
@@ -54,6 +71,9 @@ If the PC keeps its old address, reconnect the LAN cable.
 - The web terminal accepts unrestricted U-Boot commands, including flash writes. Use recovery only on a trusted local network.
 - The modem stays off by default. Use a matching OpenWrt kernel that enables modem power.
 - Factory UBI uploads must match the board and current layout and fit within 32 MiB. See [image requirements](INSTALL.md#direct-factory-ubi).
+- **Back up partitions** can download a ZIP of the critical partitions and their manifests. Keep it with your device backups.
+- **Board information** shows NAND health and can export a recovery report for troubleshooting.
+- If the installed boot command returns an error, U-Boot opens web recovery on the P5 LAN.
 
 The stock layout has two 36 MiB firmware regions. The full NAND layout uses one 120.25 MiB rootfs.
 Full NAND conversion sets both BOOTCONFIG copies to primary rootfs when necessary, then updates MIBIB.

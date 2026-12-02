@@ -85,9 +85,13 @@ Never flash the ELF or use `go` to launch the MBN from stock U-Boot.
 
 Open **Back up partitions**. Download a full NAND backup and a full NAND backup
 with OOB. Keep them outside the router. Also download the named partitions and
-their manifests if you want to use guided partition restoration later.
+their manifests if you want to use guided partition restoration later. If
+you use the ZIP, extract the backup and its manifest for the partition
+you plan to restore.
 
-Before layout conversion, save named backups and manifests for `0:MIBIB`, `0:BOOTCONFIG`, and `0:BOOTCONFIG1`.
+Before layout conversion, save backups and manifests for `0:MIBIB`,
+`0:BOOTCONFIG`, and `0:BOOTCONFIG1`. The **Download essential backups** ZIP
+includes all three. The ZIP download stops if an essential partition has a bad block.
 Keep the firmware backups and matching OpenWrt images for the target layout.
 
 OOB means the extra bytes stored beside each NAND page. The OOB backup is an
@@ -138,7 +142,7 @@ Restart after any BOOTCONFIG repair. An unchanged dual-layout request remains bl
 ### Through initramfs
 
 1. Open **Boot / Flash OpenWrt**, then **Initramfs**.
-2. Upload the matching P5 initramfs and boot it.
+2. Upload the matching P5 initramfs and boot it. Review the board and layout when recovery identifies the image.
 3. In OpenWrt, upload the matching sysupgrade image. Install it without keeping settings.
 
 This path is hardware-tested. Use it if the direct factory image check refuses your file.
@@ -167,6 +171,8 @@ Targets with NAND bad blocks are currently refused. Use initramfs instead.
 Direct factory UBI flashing and OpenWrt boot worked on one P5 with the full NAND layout.
 After OpenWrt starts, you can restore its configuration backup through LuCI.
 Factory UBI flashing on both stock slots passed simulated tests.
+
+If a factory write fails and recovery reports a completed request, select a matching factory image and try again. The retry verifies the complete firmware region before installed boot is available.
 
 ## If an operation fails
 

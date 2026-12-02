@@ -1,6 +1,7 @@
 (function(){
  'use strict';
  var about=null,meta=null,ready=false,busy=false,layout='unknown';
+ var layoutNames={'original-dual':'Stock dual rootfs','full-rootfs':'Single rootfs (full NAND)'};
  function el(id){return document.getElementById(id);}
  function t(s){return uiText(s);}
  function hex(n){return '0x'+n.toString(16);}
@@ -22,7 +23,6 @@
  show();window.addEventListener('hashchange',show);disabled(true);
  Promise.all(['/about','/partitions'].map(function(url){return fetch(url,{cache:'no-store'}).then(function(r){if(!r.ok)throw Error();return r.json();});})).then(function(data){
   about=data[0];meta=data[1];layout=P5Plan.inspect(about,meta).layout;
-  var layoutNames={'original-dual':'Stock dual rootfs','full-rootfs':'Single rootfs (full NAND)'};
   el('recovery-status').textContent=(about.model||'P5')+' | '+(about.version||'')+' | '+t(layoutNames[layout]||'Unknown layout')+' | '+location.host;
   ready=!!(about.ram_test||about.p5_recovery) && about.machid==='0x8040002';disabled(!ready);
   if(!ready){el('recovery-error').hidden=false;el('recovery-error').textContent=t('Unsupported board or build. Checks are disabled.');}
@@ -85,10 +85,35 @@
   try {
    report(resultId,[t('Uploading to RAM…')]);
    var receipt=await upload(await file.arrayBuffer(),file.name);
+   if(kind==='initramfs'){
+    var info=await initramfsInfo(receipt);
+    if(info.detected){
+     report(resultId,[info.summary]);
+     if(!window.confirm(info.summary+'\n\n'+t(info.mismatch?'Boot this image from RAM anyway?':'Boot this image from RAM?')))return;
+    }else report(resultId,[info.summary]);
+    await requestBoot(kind,receipt);
+    report(resultId,[info.summary,t('Boot request accepted. The connection may close. Watch UART.')]);
+    return;
+   }
    await requestBoot(kind,receipt);
    report(resultId,kind==='install'?[t('Package, board, secure-boot and slot checks pass. No flash changes made.'),'p5install check '+file.size.toString(16),t('Use Install U-Boot for permanent installation.')]:[t('Boot request accepted. The connection may close. Watch UART.')]);
   }catch(e){report(resultId,[e.message,t('No flash installation is performed.')]);}
   finally {disabled(false);input.disabled=false;setUiBusy(false);}
+ }
+ async function initramfsInfo(receipt){
+  var data;
+  try {
+   var response=await fetch('/p5_initramfs_info',{cache:'no-store'});
+   if(response.ok)data=await response.json();
+  } catch(e) {}
+  if(!data || data.bytes!==receipt.bytes || data.crc32!==receipt.crc32 || data.board==='unknown')
+   return {summary:t('Initramfs board and layout could not be identified.')};
+  if(data.board!=='cudy,p5')
+   return {summary:t('The initramfs FIT targets a different board.'),detected:true,mismatch:true};
+  var summary=t('Initramfs: Cudy P5')+' | '+t(layoutNames[data.layout]||'Unknown layout');
+  if(data.layout!=='unknown' && layout!=='unknown' && data.layout!==layout)
+   return {summary:summary+'\n'+t('The image layout differs from the current flash layout.'),detected:true,mismatch:true};
+  return {summary:summary,detected:true};
  }
  el('boot-upload').onclick=function(){uploadAndBoot('boot-upload-file','boot-upload-result','initramfs');};
  el('uboot-ram-boot').onclick=function(){uploadAndBoot('uboot-ram-file','uboot-ram-result','uboot');};

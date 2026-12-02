@@ -27,6 +27,10 @@
 #include <sysupgrade_parser.h>
 #endif
 
+#ifdef CONFIG_IPQ5018_CUDY_P5
+#include <p5_storage.h>
+#endif
+
 #undef ubi_msg
 #define ubi_msg(fmt, ...) printf("UBI: " fmt "\n", ##__VA_ARGS__)
 
@@ -64,6 +68,17 @@ static void display_volume_info(struct ubi_device *ubi)
 		ubi_dump_vol_info(ubi->volumes[i]);
 	}
 }
+
+#ifdef CONFIG_IPQ5018_CUDY_P5
+int p5_ubi_erase_counts(int *max, int *mean)
+{
+	if (!ubi_initialized || !ubi_dev.selected || ubi != ubi_devices[0] || !ubi)
+		return 0;
+	*max = ubi->max_ec;
+	*mean = ubi->mean_ec;
+	return 1;
+}
+#endif
 
 static void display_ubi_info(struct ubi_device *ubi)
 {

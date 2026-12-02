@@ -42,8 +42,12 @@ set p5_cross "$HOME/p5-toolchain/toolchain-arm_cortex-a7_gcc-5.2.0_musl-1.1.16_e
 | Local directory | Contents |
 |---|---|
 | `out-p5-ramtest/ram-only/` | RAM-test ELF, memory report, and checksum manifest. |
-| `out-p5-flash/candidate/` | `p5-uboot.mbn`, memory report, checksum manifest, and local `u-boot.strip` intermediate. |
+| `out-p5-flash/candidate/` | `p5-uboot.mbn`, memory report, checksum manifest, and local packaging intermediates. |
 | `out-p5-ramtest/`, `out-p5-flash/` | Complete local build trees, including the original `u-boot` ELF and generated web assets. |
+
+For a local flash build, select `p5-uboot.mbn`. Files such as `*_combined_hash.mbn`
+are packaging intermediates. If you reuse the output directory, use its current
+`SHA256SUMS` to identify and check the new image.
 
 The CI ZIP preserves the two export directory paths under its extraction root, but omits the local intermediates and build trees.
 See [artifact contents and checksum commands](../../INSTALL.md#1-prepare-the-files) for the exact ZIP structure.
@@ -82,7 +86,7 @@ Chain emulation needs Unicorn. Browser tests need Playwright and Chromium.
 
 The local MIBIB fixture is verified before use. Vendor-reference emulation prints an explicit skip if the original tool or Unicorn is absent. Set `P5_VENDOR_PARTITION_TOOL` to select a vendor tool outside this workspace.
 
-The build artifacts must exist for package and browser tests. All host tests use temporary files, mocks or emulation. None writes router flash.
+The browser tests use the source pages by default. Build the images before package checks or tests of the embedded WebUI. Host tests use temporary files, mocks, or emulation.
 
 Build wrappers save `memory-report.txt` beside the final ELF or MBN and include it
 in `SHA256SUMS`. The report measures linked sections and reserved memory windows.

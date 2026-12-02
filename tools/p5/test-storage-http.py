@@ -128,6 +128,8 @@ static long simple_strtol(const char *p,char **e,int b){return strtol(p,e,b);}
 #define httpd_handle_file_request(...) ((void)other_route++)
 #define httpd_handle_env_set(...) ((void)other_route++)
 #define httpd_handle_mac_set(...) ((void)other_route++)
+#define httpd_handle_p5_nand_health(...) ((void)other_route++)
+#define httpd_handle_p5_initramfs_info(...) ((void)other_route++)
 #define httpd_handle_ram_status(...) ((void)other_route++)
 #define httpd_parse_boundary(...) (-1)
 #define httpd_init_upload_ram(...) (-1)
@@ -235,6 +237,8 @@ with tempfile.TemporaryDirectory(prefix='p5-http-receive-test-') as d:
     assert feed(full[2500:])==0 and b'200' in lib.response() and lib.run_terminal()==1
     assert lib.last_command()==b'a'*4096
     print('PASS: production terminal assembles split requests, rejects invalid and busy requests, and queues complete commands')
+    for path in (b'/p5_initramfs_info', b'/p5_nand_health'):
+        lib.reset();feed(b'GET '+path+b' HTTP/1.1\r\n\r\n');assert lib.others()==1
     lib.reset();feed(b'GET /about HTTP/1.1\r\n\r\n');assert lib.others()==1
     lib.reset();feed(b'GE');feed(b'T /about HTTP/1.1\r\n\r\n');assert lib.others()==1
 print('PASS: actual receive callback assembles both P5 endpoints at every split and bytewise, isolates connections, clears disconnected requests, rejects oversized headers/bodies and preserves queue/header checks')

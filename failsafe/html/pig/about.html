@@ -23,6 +23,7 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Device information</title>
 	<script src="i18n.js?v=r6"></script>
+	<script src="recovery.js?v=r6"></script>
 	<script src="common.js?v=r4"></script>
 	<link rel="stylesheet" href="style.css?v=r6">
 </head>
@@ -45,6 +46,19 @@
 					<table class="about-table" id="info-table">
 						<tbody id="info-tbody"></tbody>
 					</table>
+				</div>
+				<div id="p5-diagnostics" hidden>
+					<div class="button-container">
+						<button id="nand-health" type="button" data-i18n="Check NAND health">Check NAND health</button>
+						<button id="diagnostic-download" type="button" data-i18n="Download recovery report">Download recovery report</button>
+					</div>
+					<pre id="nand-health-result" role="status" style="white-space:pre-wrap"></pre>
+					<details id="diagnostic-terminal">
+						<summary data-i18n="Recent terminal output">Recent terminal output</summary>
+						<pre id="diagnostic-preview" style="white-space:pre-wrap"></pre>
+						<label><input id="diagnostic-include" type="checkbox" disabled> <span data-i18n="Include this output in the report">Include this output in the report</span></label>
+					</details>
+					<p id="diagnostic-result" role="status"></p>
 				</div>
 			</div>
 
@@ -228,6 +242,7 @@
 		});
 
 		xhrGet('/about', function(data) {
+			if(data && data.p5_recovery)setupDiagnostics();
 			infoFields.forEach(function(f) {
 				var key = f[1];
 				var td = infoTbody.querySelector('[data-key="' + key + '"]');
@@ -509,6 +524,70 @@
 		stopAllBlink();
 		if (detectTimer) clearInterval(detectTimer);
 	});
+
+	function setupDiagnostics() {
+		var panel=document.getElementById('p5-diagnostics');
+		var health=document.getElementById('nand-health'), report=document.getElementById('diagnostic-download');
+		var healthResult=document.getElementById('nand-health-result');
+		var status=document.getElementById('diagnostic-result');
+		var preview=document.getElementById('diagnostic-preview'), include=document.getElementById('diagnostic-include');
+		var terminal=document.getElementById('diagnostic-terminal');
+		panel.hidden=false;
+
+		async function json(path) {
+			var response=await fetch(path,{cache:'no-store'});
+			if(!response.ok)throw Error();
+			return response.json();
+		}
+		function showHealth(data) {
+			var lines=[uiText('Bad NAND blocks:')+' '+data.bad_count];
+			if(data.bad_blocks.length)lines.push(data.bad_blocks.map(function(at){return '0x'+at.toString(16);}).join(', '));
+			if(data.ubi_erase_counts)lines.push(uiText('Attached UBI erase counts (max / mean):')+' '+data.ubi_erase_counts.max+' / '+data.ubi_erase_counts.mean);
+			healthResult.textContent=lines.join('\n');
+		}
+		health.onclick=async function(){
+			health.disabled=true;
+			healthResult.textContent=uiText('Checking NAND…');
+			try {showHealth(await json('/p5_nand_health'));}
+			catch(e){healthResult.textContent=uiText('NAND health is unavailable.');}
+			finally {health.disabled=false;}
+		};
+		terminal.ontoggle=async function(){
+			if(!terminal.open)return;
+			include.checked=false;
+			include.disabled=true;
+			preview.textContent='';
+			try {
+				var response=await fetch('/webterm/data?since=0',{cache:'no-store'});
+				if(!response.ok)throw Error();
+				preview.textContent=await response.text();
+				include.disabled=!preview.textContent;
+			}catch(e){preview.textContent=uiText('Terminal output is unavailable.');}
+		};
+		report.onclick=async function(){
+			report.disabled=true;
+			status.textContent=uiText('Preparing recovery report…');
+			try {
+				var about=await json('/about');
+				var meta=await json('/partitions'), state=P5Plan.inspect(about,meta);
+				var data={
+					board:'Cudy P5', version:about.version, layout:state.layout,
+					boot:{delay:about.bootdelay,config_name:about.config_name,
+						p5_modem_boot:about.p5_modem_boot,p5_modem_reset_boot:about.p5_modem_reset_boot},
+					nand:{bytes:meta.nand_size}, partitions:meta.parts.map(function(p){
+						return {name:p.name,start:p.start,size:p.size,flash:p.flash};
+					})
+				};
+				try {data.nand=await json('/p5_nand_health');}catch(e){}
+				if(include.checked && !include.disabled)data.terminal=preview.textContent;
+				var a=document.createElement('a'), url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+				a.href=url;a.download='cudy-p5-recovery.json';a.click();
+				setTimeout(function(){URL.revokeObjectURL(url);},1000);
+				status.textContent='';
+			}catch(e){status.textContent=uiText('Could not prepare the recovery report.');}
+			finally{report.disabled=false;}
+		};
+	}
 
 	loadAbout();
 	selectTab(document.getElementById('about-tab-' + location.hash.slice(1)) ||

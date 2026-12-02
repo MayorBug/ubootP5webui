@@ -2,23 +2,25 @@
 // Local fixture tests only. This server never connects to a router.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const http = require('node:http');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const root = path.resolve(process.env.P5_UI_ROOT || path.join(__dirname, '../../failsafe/html/pig'));
-const about = {ram_test:true, model:'Cudy P5 RAM test', config_name:'config@mp03.3', config_name_source:'fdt', machid:'0x8040002', ram_size:268435456, flash_type:'QSPI-NAND', flash_chips:'nand0 128MiB', mac_addr:'80:AF:CA:26:AC:39, 80:AF:CA:26:AC:38', version:'test', gpios:[{name:'modem-power', gpio:35, dir:'out', value:1, parent:'modem_gpio', source:'fdt'}]};
+const about = {ram_test:true, p5_recovery:true, p5_modem_boot:true, p5_modem_reset_boot:false, model:'Cudy P5 RAM test', config_name:'config@mp03.3', config_name_source:'fdt', machid:'0x8040002', ram_size:268435456, flash_type:'QSPI-NAND', flash_chips:'nand0 128MiB', mac_addr:'80:AF:CA:26:AC:39, 80:AF:CA:26:AC:38', version:'test', gpios:[{name:'modem-power', gpio:35, dir:'out', value:1, parent:'modem_gpio', source:'fdt'}]};
 const mac = {mac_editable:false, mac_source:'bdinfo+0xde00', mac_addr:about.mac_addr, mac_off:'bdinfo+0xDE00 (base+1), bdinfo+0xDE00', wifi_mac:'00:03:7F:12:34:56, 00:03:7F:12:34:57, 00:03:7F:12:34:56, 00:03:7F:12:34:57', wifi_off:'0x100E, 0x1014, 0x2680E, 0x26814', wifi_cs:'6AFB, 6AFB, 3A1A, 3A1A', wifi_cs_off:'0x100A, 0x100A, 0x2680A, 0x2680A', wifi_cs_ok:'1, 1, 1, 1'};
 const parts = require('./p5-fixtures.cjs').meta;
 const requests = [];
 let ramReceipt={valid:false}, badRamReceipt=false;
 const bootRequests=[];
-const storageRequests=[];let sequence=0;
+const storageRequests=[];let sequence=0, storageResult=0, inspectInitramfs=false, dropTerminalData=false, dropStorageStatus=false;
+let badOffset=0x1000000;
 const fixturePlan=require('../../failsafe/html/pig/recovery.js');
 const server = http.createServer((req,res) => {
   requests.push(req.method+' '+req.url);
   const url = new URL(req.url,'http://localhost');
-  const fixtures = {'/about':about,'/mac_info':mac,'/partitions':parts,'/btn_detect':[]};
-  if(url.pathname==='/p5_storage_status'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({busy:false,sequence,result:0}));}
+  const fixtures = {'/about':about,'/mac_info':mac,'/partitions':parts,'/btn_detect':[], '/p5_nand_health':{bytes:0x8000000,page_bytes:0x800,erase_bytes:0x20000,bad_count:1,bad_blocks:[badOffset],ubi_erase_counts:{max:7,mean:3}}};
+  if(url.pathname==='/p5_storage_status'){if(dropStorageStatus){dropStorageStatus=false;res.statusCode=503;return res.end();}res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({busy:false,sequence,result:storageResult}));}
   if(req.method==='POST' && url.pathname==='/p5_storage'){
    assert.equal(req.headers['x-p5-recovery'],'1');let body='';req.on('data',b=>body+=b);req.on('end',()=>{storageRequests.push(body);sequence++;res.statusCode=202;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({queued:true,sequence}));});return;
   }
@@ -40,8 +42,19 @@ const server = http.createServer((req,res) => {
   }
   if (url.pathname === '/ram_status') {res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(ramReceipt));}
   if (url.pathname === '/backup' && parts.parts.some(p=>p.name===url.searchParams.get('part'))) { const p=parts.parts.find(p=>p.name===url.searchParams.get('part'));if(Number(url.searchParams.get('size'))!==p.size){res.statusCode=400;return res.end('Missing size');}res.setHeader('Content-Type','application/octet-stream');return res.end(Buffer.alloc(p.size,0x5a)); }
-  if (url.pathname === '/webterm/status') return res.end('1');
-  if (url.pathname === '/webterm/data') return res.end('Raw UART: 中文 output must stay unchanged\n');
+  if(url.pathname==='/p5_initramfs_info') {
+   res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({
+    bytes:ramReceipt.bytes,crc32:ramReceipt.crc32,board:inspectInitramfs?'cudy,p5':'unknown',
+    layout:inspectInitramfs?'full-rootfs':'unknown'
+   }));
+  }
+  if (url.pathname === '/webterm/status') return res.end('2');
+  if (url.pathname === '/webterm/data') {
+   if(dropTerminalData){dropTerminalData=false;res.statusCode=503;return res.end('unavailable');}
+   res.setHeader('X-Webterm-Sequence','2');
+   return res.end(url.searchParams.get('since')==='2'?'':'Raw UART: 中文 output must stay unchanged\n');
+  }
+  if (url.pathname === '/webterm/cmd') { res.statusCode=503;return res.end('unavailable'); }
   const file = path.join(root, url.pathname === '/' ? 'index.html' : url.pathname);
   if (!file.startsWith(root + path.sep)) {res.statusCode=403;return res.end();}
   try {res.setHeader('Content-Type', file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html');res.end(fs.readFileSync(file));}
@@ -107,6 +120,11 @@ const server = http.createServer((req,res) => {
   let factoryBefore=storageRequests.length;
   page.once('dialog',d=>d.dismiss());await page.click('#factory-flash');
   await page.waitForTimeout(100);assert.equal(storageRequests.length,factoryBefore,'Cancelled factory write sends no command');
+  storageResult=-5;dropStorageStatus=true;
+  page.once('dialog',d=>d.accept());await page.click('#factory-flash');
+  await page.waitForFunction(()=>document.querySelector('#factory-result').textContent.includes('try again'));
+  assert.equal(await page.locator('#factory-flash').isEnabled(),true);
+  storageResult=0;
   page.once('dialog',d=>d.accept());await page.click('#factory-flash');
   await page.waitForFunction(()=>document.querySelector('#factory-result').textContent.includes('Restart manually'));
   assert.match(storageRequests.at(-1),/^factory,131072,[0-9a-f]{8},FLASH-P5-FACTORY$/);
@@ -117,6 +135,67 @@ const server = http.createServer((req,res) => {
   assert.match(await page.locator('#factory-result').innerText(),/not a factory UBI/);
   assert.equal(storageRequests.length,factoryBefore,'Non-UBI cannot issue a flash command');
   await page.goto(origin+'/recovery.html#boot');
+  await page.click('#openwrt-boot-tab');
+  inspectInitramfs=true;
+  const beforeInitramfs=bootRequests.length;
+  await page.locator('#boot-upload-file').setInputFiles({name:'p5.itb',mimeType:'application/octet-stream',buffer:Buffer.from('FIT fixture')});
+  page.once('dialog',d=>{
+   assert.match(d.message(),/layout differs/);
+   return d.dismiss();
+  });
+  await page.click('#boot-upload');
+  await page.waitForFunction(()=>!document.getElementById('boot-upload').disabled);
+  assert.equal(bootRequests.length,beforeInitramfs);
+  page.once('dialog',d=>d.accept());
+  await page.click('#boot-upload');
+  await page.waitForFunction(()=>document.querySelector('#boot-upload-result').textContent.includes('Boot request accepted'));
+  assert.equal(bootRequests.length,beforeInitramfs+1);
+  bootRequests.length=beforeInitramfs;
+  inspectInitramfs=false;
+
+  await page.goto(origin+'/backup.html');
+  const essential=page.waitForEvent('download');
+  await page.click('#essential-backup');
+  const essentialManifest=JSON.parse(execFileSync('python3',['-c',`import hashlib,json,sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    assert len(z.namelist()) == 26 and not any('rootfs' in n for n in z.namelist())
+    m=json.loads(z.read('0_ART.bin.json'))
+    assert m['partition']=='0:ART' and m['format']=='nand-ecc-data'
+    assert hashlib.sha256(z.read(m['filename'])).hexdigest()==m['sha256']
+    print(json.dumps(m))
+`,await (await essential).path()],{encoding:'utf8'}));
+  assert.deepEqual(fixturePlan.restore(about,parts,essentialManifest,{size:essentialManifest.bytes,sha256:essentialManifest.sha256},false),[]);
+  badOffset=0x600000;
+  await page.click('#essential-backup');
+  await page.waitForFunction(()=>document.getElementById('backup-progress').textContent.includes('contains a bad NAND block'));
+  badOffset=0x1000000;
+
+  await page.goto(origin+'/about.html');
+  await page.click('#nand-health');
+  await page.waitForFunction(()=>document.getElementById('nand-health-result').textContent.includes('0x1000000'));
+  about.p5_modem_boot=false;
+  about.p5_modem_reset_boot=true;
+  const diagnostics=page.waitForEvent('download');
+  await page.click('#diagnostic-download');
+  const diagnosticData=JSON.parse(fs.readFileSync(await (await diagnostics).path(),'utf8'));
+  assert.equal(diagnosticData.nand.bad_count,1);
+  assert.equal(diagnosticData.layout,'original-dual');
+  assert.equal(diagnosticData.boot.p5_modem_boot,false);
+  assert.equal(diagnosticData.boot.p5_modem_reset_boot,true);
+  assert.match(await page.locator('#nand-health-result').innerText(),/Attached UBI erase counts/);
+  assert.equal(diagnosticData.terminal,undefined);
+  assert(!JSON.stringify(diagnosticData).includes(about.mac_addr));
+
+  dropTerminalData=true;
+  await page.goto(origin+'/term.html');
+  await page.waitForFunction(()=>document.getElementById('terminalOutput').textContent.includes('Raw UART'));
+  assert.equal((await page.locator('#terminalOutput').innerText()).match(/Raw UART/g).length,1);
+  await page.fill('#terminalInput','version');
+  await page.click('#sendBtn');
+  await page.locator('#commandStatus').waitFor({state:'visible'});
+  assert.equal(await page.locator('#terminalInput').inputValue(),'version');
+
   about.storage_writes=false;
   requests.length=0;
   const englishOnly = async label => {
