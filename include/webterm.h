@@ -8,6 +8,8 @@
 
 #include "../failsafe/failsafe_httpd.h"
 
+#define WEBTERM_MAX_CMD_LEN 4096
+
 struct failsafe_httpd_state;
 
 int webterm_init(void);

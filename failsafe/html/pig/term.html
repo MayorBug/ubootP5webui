@@ -50,6 +50,7 @@
 					<button class="terminal-btn active" id="resetEnv"><span data-i18n="重置">重置</span></button>
 				</div>
 			</div>
+			<p id="commandStatus" role="status" hidden></p>
 		</div>
 	</div>
 	<script>
@@ -69,6 +70,7 @@
 	var [terminalOutput, terminalInput, sendBtn, clearBtn, connectionStatus, abortBtn] =
 		['terminalOutput', 'terminalInput', 'sendBtn', 'clearBtn', 'connectionStatus', 'abortBtn'].map(document.getElementById, document);
 
+	var commandStatus = document.getElementById('commandStatus');
 	var pollTimer = null;
 	var lastSeq = 0;
 	var stopped = false;
@@ -114,8 +116,7 @@
 			if (response.ok) {
 				var seq = parseInt(await response.text(), 10);
 				if (seq !== lastSeq) {
-					await fetchOutput();
-					lastSeq = seq;
+					await fetchOutput(seq < lastSeq ? 0 : lastSeq);
 					hasNewData = true;
 				}
 				ok = true;
@@ -126,26 +127,34 @@
 		restartPoll(hasNewData ? POLL_FAST : POLL_INTERVAL);
 	}
 
-	async function fetchOutput() {
-		try {
-			var response = await fetch(URL.DATA + '?since=' + lastSeq, FETCH_OPTS);
-			var text = await response.text();
-			if (text) {
-				terminalOutput.textContent += text;
-				terminalOutput.scrollTo({ top: terminalOutput.scrollHeight, behavior: 'smooth' });
-			}
-		} catch (error) {}
+	async function fetchOutput(since) {
+		var response = await fetch(URL.DATA + '?since=' + since, FETCH_OPTS);
+		var position = response.headers.get('X-Webterm-Sequence');
+		if (!response.ok || position === null || !/^\d+$/.test(position)) throw Error();
+		var text = await response.text();
+		if (text) {
+			terminalOutput.textContent += text;
+			terminalOutput.scrollTo({ top: terminalOutput.scrollHeight, behavior: 'smooth' });
+		}
+		lastSeq = Number(position);
 	}
 
 	async function sendCommand() {
 		var command = terminalInput.value.trim();
 		if (!command) return;
+		commandStatus.hidden = true;
 		[terminalInput, sendBtn].forEach(function (el) { el.disabled = true; });
 		try {
-			await postCommand(command);
+			var response = await postCommand(command);
+			if (!response.ok) throw Error();
 			terminalInput.value = '';
 			restartPollFast();
-		} catch (error) { } finally {
+		} catch (error) {
+			connectionStatus.textContent = '✗';
+			connectionStatus.style.color = 'red';
+			commandStatus.textContent = uiText('Command could not be confirmed. Check the terminal output before sending it again.');
+			commandStatus.hidden = false;
+		} finally {
 			[terminalInput, sendBtn].forEach(function (el) { el.disabled = false; });
 			terminalInput.focus();
 			updateButtonStyles();

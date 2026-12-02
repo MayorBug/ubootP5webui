@@ -195,6 +195,8 @@ static void httpd_state_reset(struct failsafe_httpd_state *hs) {
 	hs->upload = 0;
 	hs->upload_total = 0;
 #ifdef CONFIG_IPQ5018_CUDY_P5
+	free(hs->p5_request);
+	hs->p5_request = NULL;
 	hs->p5_request_len = 0;
 #endif
 	if (hs->owns_global) {
@@ -1748,10 +1750,20 @@ static err_t httpd_sent(void *arg, struct tcp_pcb *pcb, u16_t len) {
 
 /* Retain small P5 command requests across TCP receives, per connection. */
 #ifdef CONFIG_IPQ5018_CUDY_P5
-static int httpd_p5_request_complete(struct failsafe_httpd_state *hs, char *data, unsigned length)
+static int httpd_p5_terminal_command(const char *data)
+{
+	static const char path[] = "POST /webterm/cmd";
+
+	return !strncmp(data, path, sizeof(path) - 1) &&
+	       is_http_whitespace(data[sizeof(path) - 1]);
+}
+
+static int httpd_p5_request_complete(char *data, unsigned length)
 {
 	char *body, *number, *line = strstr(data, "\r\n");
 	unsigned limit, bytes;
+	int terminal = httpd_p5_terminal_command(data);
+	unsigned request_limit = 2048 + (terminal ? WEBTERM_MAX_CMD_LEN : 0);
 
 	if (line) {
 		if (strncmp(data, "POST", 4) || !is_http_method_separator(data[4]))
@@ -1762,9 +1774,11 @@ static int httpd_p5_request_complete(struct failsafe_httpd_state *hs, char *data
 			limit = 16;
 		else if (!strncmp(data + 5, "/p5_boot", 8) && is_http_whitespace(data[13]))
 			limit = 64;
+		else if (terminal)
+			limit = WEBTERM_MAX_CMD_LEN;
 		else
 			return 1; /* Preserve normal upload and file handling. */
-		if (length >= sizeof(hs->p5_request))
+		if (length >= request_limit)
 			return -1;
 		body = strstr(data, "\r\n\r\n");
 		if (body) {
@@ -1791,11 +1805,7 @@ static int httpd_p5_request_complete(struct failsafe_httpd_state *hs, char *data
 				return 1;
 		}
 	}
-	if (length >= sizeof(hs->p5_request))
-		return -1;
-	memcpy(hs->p5_request, data, length);
-	hs->p5_request_len = length;
-	return 0;
+	return length >= request_limit ? -1 : 0;
 }
 #endif
 
@@ -1832,6 +1842,8 @@ static err_t httpd_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t er
 #ifdef CONFIG_IPQ5018_CUDY_P5
 	if (offset)
 		memcpy(data, hs->p5_request, offset);
+	free(hs->p5_request);
+	hs->p5_request = NULL;
 	hs->p5_request_len = 0;
 #endif
 	for (q = p; q; q = q->next) {
@@ -1845,11 +1857,21 @@ static err_t httpd_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t er
 	switch (hs->state) {
 	case STATE_NONE:
 #ifdef CONFIG_IPQ5018_CUDY_P5
-		offset = httpd_p5_request_complete(hs, data, data_len);
-		if (offset < 0)
-			return httpd_recv_abort(hs, pcb, data, need_free, p);
-		if (!offset)
+		offset = httpd_p5_request_complete(data, data_len);
+		if (offset < 0) {
+			static const char bad_command[] = "HTTP/1.0 400 Bad Request\r\nConnection: close\r\n\r\n";
+
+			if (!httpd_p5_terminal_command(data))
+				return httpd_recv_abort(hs, pcb, data, need_free, p);
+			httpd_send_static(hs, bad_command, sizeof(bad_command) - 1);
 			break;
+		}
+		if (!offset) {
+			hs->p5_request = data;
+			hs->p5_request_len = data_len;
+			need_free = 0;
+			break;
+		}
 #endif
 		if (strncmp(data, "GET", 3) == 0 && is_http_method_separator(data[3])) {
 			if (strncmp(&data[4], "/webterm", 8) == 0) {

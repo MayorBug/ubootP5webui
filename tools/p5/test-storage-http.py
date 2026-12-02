@@ -64,6 +64,11 @@ helper_start=source.find('/* Retain small P5 command requests')
 helper='' if helper_start < 0 else source[helper_start:source.index('static err_t httpd_recv(void *arg',helper_start)]
 http_macros=source[source.index('#define ISO_space'):source.index('#define WEBFAILSAFE_PROGRESS_START')]
 boot_constants='\n'.join(line for line in (source_path.parents[1]/'include/p5_recovery.h').read_text().splitlines() if line.startswith('#define P5_'))
+term_source=(source_path.parents[1]/'common/webterm.c').read_text()
+term_code='\n'.join(line for line in term_source.splitlines() if not line.startswith('#include'))
+term_limit=next(line for line in (source_path.parents[1]/'include/webterm.h').read_text().splitlines()
+                if line.startswith('#define WEBTERM_MAX_CMD_LEN'))
+
 receive_prelude=r"""
 static int p5_modem_action(const char *s){(void)s;return 0;}
 static int p5_storage_busy(void){return 0;}
@@ -106,7 +111,13 @@ static struct{int unused;} backup;
 static void (*flashread_yield_fn)(void);
 static char *boundary_value;
 static void *webfailsafe_data_pointer;
-#define webterm_http_handler(...) ((void)other_route++)
+#include <stdarg.h>
+#define min(a,b) ((a)<(b)?(a):(b))
+static int webfailsafe_is_running=1;
+static int commands_run;
+static char executed[WEBTERM_MAX_CMD_LEN+1];
+static int run_command(const char *command,int flags){(void)flags;commands_run++;strcpy(executed,command);return 0;}
+static long simple_strtol(const char *p,char **e,int b){return strtol(p,e,b);}
 #define httpd_handle_upgrade_status(...) ((void)other_route++)
 #define httpd_handle_partitions(...) ((void)other_route++)
 #define httpd_handle_backup(...) ((void)other_route++)
@@ -132,6 +143,7 @@ static void httpd_send_static(struct failsafe_httpd_state *hs,const char *text,i
  if(n>511)abort();
  memcpy(reply,text,n);reply[n]=0;hs->state=STATE_FILE_REQUEST;
 }
+void httpd_send_data(struct failsafe_httpd_state *hs){httpd_send_static(hs,(const char*)hs->dataptr,hs->upload);}
 """
 receive_abort=r"""
 static err_t httpd_recv_abort(struct failsafe_httpd_state *hs,struct tcp_pcb *pcb,char *data,int need_free,struct pbuf *p){
@@ -141,18 +153,23 @@ static void httpd_conn_abort(struct failsafe_httpd_state *hs,struct tcp_pcb *pcb
 """
 receive_wrapper=r"""
 static struct failsafe_httpd_state connections[2];static struct tcp_pcb pcb;
-void reset(void){memset(connections,0,sizeof(connections));p5_action_pending=p5_action_sequence=p5_boot_pending=0;hs_global=0;reply[0]=0;other_route=aborted=received=0;}
+void reset(void){for(int i=0;i<2;i++)httpd_state_reset(&connections[i]);memset(connections,0,sizeof(connections));
+webterm_has_pending_cmd=commands_run=0;executed[0]=0;webterm_reset();p5_action_pending=p5_action_sequence=p5_boot_pending=0;hs_global=0;reply[0]=0;other_route=aborted=received=0;}
 int feed(unsigned which,const void *text,unsigned n){struct pbuf p={NULL,(void*)text,n,n};return httpd_recv(&connections[which],&pcb,&p,ERR_OK);}
 void busy(int boot,int transfer){p5_boot_pending=boot;hs_global=transfer?&connections[1]:NULL;}
 void disconnect(unsigned which){httpd_recv(&connections[which],&pcb,NULL,ERR_OK);}
 int pending(void){return p5_action_pending;}
 int boot_pending(void){return p5_boot_pending;}
+int terminal_pending(void){return webterm_has_pending_cmd;}
+int run_terminal(void){return webterm_run_pending_command();}
+int commands(void){return commands_run;}
+const char *last_command(void){return executed;}
 int aborts(void){return aborted;}
 int others(void){return other_route;}
 const char *response(void){return reply;}
 """
 with tempfile.TemporaryDirectory(prefix='p5-http-receive-test-') as d:
-    p=Path(d);(p/'test.c').write_text(receive_prelude+http_macros+boot_constants+'\n'+state_header+receive_state+state+parse+handlers+boot+reset_state+receive_abort+helper+receiver+receive_wrapper)
+    p=Path(d);(p/'test.c').write_text(term_limit+'\n'+receive_prelude+http_macros+boot_constants+'\n'+state_header+receive_state+term_code+'\n'+state+parse+handlers+boot+reset_state+receive_abort+helper+receiver+receive_wrapper)
     subprocess.run(['cc','-shared','-fPIC','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-variable','-Wno-unused-function',str(p/'test.c'),'-o',str(p/'test.so')],check=True)
     lib=C.CDLL(str(p/'test.so'));lib.feed.argtypes=[C.c_uint,C.c_char_p,C.c_uint];lib.response.restype=C.c_char_p
     def feed(data,which=0):return lib.feed(which,data,len(data))
@@ -193,6 +210,31 @@ with tempfile.TemporaryDirectory(prefix='p5-http-receive-test-') as d:
     lib.reset();feed(one.replace(b'X-P5-Recovery: 1\r\n',b''));assert not lib.pending() and b'409' in lib.response()
     for boot_busy,transfer_busy in [(1,0),(0,1)]:
         lib.reset();lib.busy(boot_busy,transfer_busy);feed(one[:cut]);feed(one[cut:]);assert not lib.pending() and b'409' in lib.response()
+    lib.last_command.restype=C.c_char_p
+    def terminal(body,length=None):
+        return (b'POST /webterm/cmd HTTP/1.1\r\nContent-Length: '+
+                str(len(body) if length is None else length).encode()+b'\r\n\r\n'+body)
+
+    command=terminal(b'version')
+    for split in range(1,len(command)):
+        lib.reset()
+        assert feed(command[:split])==0 and not lib.response() and not lib.terminal_pending()
+        assert feed(command[split:])==0 and lib.terminal_pending() and b'200' in lib.response()
+        assert lib.run_terminal()==1 and lib.commands()==1 and lib.last_command()==b'version'
+    lib.reset()
+    assert feed(command)==0 and lib.terminal_pending()
+    assert feed(terminal(b'help'),1)==0 and b'409' in lib.response()
+    assert lib.run_terminal()==1 and lib.commands()==1 and lib.last_command()==b'version'
+    for invalid in [terminal(b''),terminal(b'   '),terminal(b'help\x00extra'),
+                    terminal(b'help\nversion'),terminal(b'version',3)]:
+        lib.reset()
+        assert feed(invalid)==0 and b'400' in lib.response() and not lib.terminal_pending()
+    lib.reset()
+    full=terminal(b'a'*4096)
+    assert feed(full[:2500])==0 and not lib.terminal_pending()
+    assert feed(full[2500:])==0 and b'200' in lib.response() and lib.run_terminal()==1
+    assert lib.last_command()==b'a'*4096
+    print('PASS: production terminal assembles split requests, rejects invalid and busy requests, and queues complete commands')
     lib.reset();feed(b'GET /about HTTP/1.1\r\n\r\n');assert lib.others()==1
     lib.reset();feed(b'GE');feed(b'T /about HTTP/1.1\r\n\r\n');assert lib.others()==1
 print('PASS: actual receive callback assembles both P5 endpoints at every split and bytewise, isolates connections, clears disconnected requests, rejects oversized headers/bodies and preserves queue/header checks')

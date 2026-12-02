@@ -1,5 +1,6 @@
 /* UI messages only. Device replies and terminal output stay unchanged. */
 var UI_ZH = {
+"Command could not be confirmed. Check the terminal output before sending it again.":"无法确认命令是否已接收。再次发送前请检查终端输出。",
 "Choose a matching factory image and try again.":"请选择匹配的 factory 镜像并重试。",
 "Boot / Flash OpenWrt":"启动 / 刷写 OpenWrt",
 "Install a P5 factory UBI image for the current flash layout. This replaces firmware and settings.":"安装与当前闪存布局匹配的 P5 factory UBI 镜像。这将替换固件和设置。",

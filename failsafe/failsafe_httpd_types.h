@@ -19,7 +19,7 @@ struct failsafe_httpd_state {
 	u8_t owns_global;
 #ifdef CONFIG_IPQ5018_CUDY_P5
 	u16_t p5_request_len;
-	char p5_request[2048];
+	char *p5_request;
 #endif
 	struct tcp_pcb *pcb;
 };

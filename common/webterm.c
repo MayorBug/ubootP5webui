@@ -9,11 +9,11 @@
 #include "../failsafe/failsafe_httpd.h"
 #include "../failsafe/failsafe_httpd_types.h"
 #include <net.h>
+#include <webterm.h>
 
 #define WEBTERM_BUFFER_SIZE 16384
 #define WEBTERM_LINE_SIZE 256
 #define WEBTERM_RESPONSE_SIZE 32768
-#define WEBTERM_MAX_CMD_LEN 4096
 
 struct webterm_buffer {
 	char *buffer;
@@ -27,7 +27,7 @@ static int webterm_prev_char_was_cr = 0;
 
 static volatile int webterm_output_seq = 0;
 
-static char webterm_pending_cmd[WEBTERM_MAX_CMD_LEN] = {0};
+static char webterm_pending_cmd[WEBTERM_MAX_CMD_LEN + 1] = {0};
 static volatile int webterm_has_pending_cmd = 0;
 volatile int webterm_abort_requested = 0;
 
@@ -152,13 +152,12 @@ int webterm_get_output(char *buf, int size, int since) {
 	return len;
 }
 
-void webterm_execute_command(const char *cmd) {
+static void webterm_execute_command(const char *cmd) {
 	webterm_abort_requested = 0;
 	snprintf(webterm_output_buf, WEBTERM_BUFFER_SIZE, "> %s\n", cmd);
 	webterm_capture_output(webterm_output_buf);
 	if (webfailsafe_is_running) {
-		strncpy(webterm_pending_cmd, cmd, sizeof(webterm_pending_cmd) - 1);
-		webterm_pending_cmd[sizeof(webterm_pending_cmd) - 1] = '\0';
+		strcpy(webterm_pending_cmd, cmd);
 		webterm_has_pending_cmd = 1;
 	} else {
 		run_command(cmd, 0);
@@ -178,8 +177,11 @@ int webterm_run_pending_command(void) {
 
 static void webterm_respond(struct failsafe_httpd_state *hs, int code, const char *ctype, const char *fmt, ...) {
 	va_list ap;
+	const char *reason = code == 200 ? "OK" : code == 400 ? "Bad Request" :
+			     code == 409 ? "Conflict" : "Method Not Allowed";
 	int hlen = snprintf(webterm_response_buf, sizeof(webterm_response_buf),
-		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n", code, code == 200 ? "OK" : "405", ctype);
+		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nCache-Control: no-cache\r\nX-Webterm-Sequence: %d\r\nConnection: close\r\n\r\n",
+		code, reason, ctype, webterm_output_seq);
 	va_start(ap, fmt);
 	hlen += vsnprintf(webterm_response_buf + hlen, sizeof(webterm_response_buf) - hlen, fmt, ap);
 	va_end(ap);
@@ -189,32 +191,31 @@ static void webterm_respond(struct failsafe_httpd_state *hs, int code, const cha
 	httpd_send_data(hs);
 }
 
-static int webterm_parse_post_body(char *data, int data_len, char *out, int out_size) {
-	char *body = strstr(data, "\r\n\r\n"), *nl;
+static int webterm_parse_post_body(char *data, int data_len, char *out, int out_size)
+{
+	char *body = strstr(data, "\r\n\r\n");
 	int body_len;
 
 	if (!body)
 		return -1;
 	body += 4;
-
 	body_len = data_len - (body - data);
-	if (body_len <= 0 || body_len > WEBTERM_MAX_CMD_LEN)
+	if (body_len <= 0 || body_len >= out_size || memchr(body, '\0', body_len))
 		return -1;
-	if (body_len >= out_size)
-		body_len = out_size - 1;
-
+	while (body_len && (body[body_len - 1] == '\n' ||
+			    body[body_len - 1] == '\r'))
+		body_len--;
+	if (!body_len || memchr(body, '\r', body_len) || memchr(body, '\n', body_len))
+		return -1;
 	memcpy(out, body, body_len);
 	out[body_len] = '\0';
-
-	nl = strpbrk(out, "\r\n");
-	if (nl) *nl = '\0';
-	return body_len;
+	return strspn(out, " \t") == (size_t)body_len ? -1 : body_len;
 }
 
 void webterm_http_handler(struct failsafe_httpd_state *hs, char *data, int data_len) {
-	const char *path;
+	const char *path, *qp;
 	int is_post, len, since;
-	char *qp, cmd[WEBTERM_MAX_CMD_LEN];
+	char cmd[WEBTERM_MAX_CMD_LEN + 1];
 
 	if (!hs || !data) return;
 
@@ -232,12 +233,17 @@ void webterm_http_handler(struct failsafe_httpd_state *hs, char *data, int data_
 		return;
 	path += 9;
 
-	if (strncmp(path, "cmd", 3) == 0) {
-		if (is_post) {
-			if (webterm_parse_post_body(data, data_len, cmd, sizeof(cmd)) > 0)
-				webterm_execute_command(cmd);
+	if (strncmp(path, "cmd ", 4) == 0) {
+		if (!is_post) {
+			webterm_respond(hs, 405, "text/plain", "Use POST\n");
+		} else if (webterm_parse_post_body(data, data_len, cmd, sizeof(cmd)) < 0) {
+			webterm_respond(hs, 400, "text/plain", "Expected one non-empty command\n");
+		} else if (webterm_has_pending_cmd) {
+			webterm_respond(hs, 409, "text/plain", "Command already pending\n");
+		} else {
+			webterm_execute_command(cmd);
+			webterm_respond(hs, 200, "text/plain", "OK\n");
 		}
-		webterm_respond(hs, is_post ? 200 : 405, "text/plain", is_post ? "OK\n" : "405\n");
 	} else if (strncmp(path, "abort", 5) == 0) {
 		if (is_post)
 			webterm_abort_requested = 1;
